@@ -4,6 +4,7 @@ from database import client, DB_NAME
 from auth import router as auth_router
 from tasks import router as tasks_router
 from ai import router as ai_router
+from careerpilot import router as careerpilot_router
 
 app = FastAPI(title="NexaAI API")
 
@@ -18,6 +19,7 @@ app.add_middleware(
 app.include_router(auth_router)
 app.include_router(tasks_router)
 app.include_router(ai_router)
+app.include_router(careerpilot_router)
 
 @app.get("/")
 def root():
