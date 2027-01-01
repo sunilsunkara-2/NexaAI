@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import Navbar from "@/components/Navbar";
 import Footer from "@/components/Footer";
+import LiveMockInterview from "@/components/LiveMockInterview";
 import { apiFetch, clearToken, getToken } from "@/lib/api";
 
 interface Task {
@@ -88,13 +89,6 @@ export default function DashboardPage() {
 
   const [gapRole, setGapRole] = useState("");
   const [gapSkills, setGapSkills] = useState("");
-
-  const [interviewRole, setInterviewRole] = useState("");
-  const [interviewType, setInterviewType] = useState("Technical");
-  const [interviewId, setInterviewId] = useState("");
-  const [interviewQuestions, setInterviewQuestions] = useState("");
-  const [evalQuestion, setEvalQuestion] = useState("");
-  const [evalAnswer, setEvalAnswer] = useState("");
 
   const [error, setError] = useState("");
 
@@ -397,57 +391,6 @@ export default function DashboardPage() {
       setCpResult(data.reply);
     } catch (err: any) {
       setError(err.message || "Skill gap analysis failed");
-    } finally {
-      setCpLoading(false);
-    }
-  }
-
-  async function handleStartInterview(e: React.FormEvent) {
-    e.preventDefault();
-    if (!interviewRole.trim()) return;
-    setError("");
-    setCpLoading(true);
-    setInterviewQuestions("");
-    setCpResult("");
-    setCpAgentName("");
-    try {
-      const data = await apiFetch("/careerpilot/mock-interview/start", {
-        method: "POST",
-        body: JSON.stringify({
-          role: interviewRole.trim(),
-          interview_type: interviewType,
-        }),
-      });
-      setInterviewId(data.interview_id);
-      setInterviewQuestions(data.questions);
-      setCpAgentName(data.agent);
-    } catch (err: any) {
-      setError(err.message || "Failed to start mock interview");
-    } finally {
-      setCpLoading(false);
-    }
-  }
-
-  async function handleEvaluateAnswer(e: React.FormEvent) {
-    e.preventDefault();
-    if (!evalQuestion.trim() || !evalAnswer.trim()) return;
-    setError("");
-    setCpLoading(true);
-    setCpResult("");
-    try {
-      const data = await apiFetch("/careerpilot/mock-interview/evaluate", {
-        method: "POST",
-        body: JSON.stringify({
-          interview_id: interviewId || null,
-          role: interviewRole.trim() || "Software Engineer",
-          question: evalQuestion.trim(),
-          answer: evalAnswer.trim(),
-        }),
-      });
-      setCpAgentName(data.agent);
-      setCpResult(data.feedback);
-    } catch (err: any) {
-      setError(err.message || "Failed to evaluate answer");
     } finally {
       setCpLoading(false);
     }
@@ -963,77 +906,7 @@ export default function DashboardPage() {
               </form>
             )}
 
-            {cpSubTab === "interview" && (
-              <div className="space-y-6">
-                <form
-                  onSubmit={handleStartInterview}
-                  className="bg-slate-900/75 border border-slate-800 rounded-2xl p-6 space-y-4"
-                >
-                  <h2 className="text-lg font-semibold text-white">Mock Interview Agent</h2>
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                    <input
-                      type="text"
-                      required
-                      placeholder="Role (e.g., Backend Engineer)"
-                      value={interviewRole}
-                      onChange={(e) => setInterviewRole(e.target.value)}
-                      className="px-4 py-3 rounded-xl bg-slate-950/80 border border-slate-700 text-white focus:outline-none focus:border-purple-400"
-                    />
-                    <select
-                      value={interviewType}
-                      onChange={(e) => setInterviewType(e.target.value)}
-                      className="px-4 py-3 rounded-xl bg-slate-950/80 border border-slate-700 text-white focus:outline-none focus:border-purple-400"
-                    >
-                      <option value="Technical">Technical</option>
-                      <option value="HR">HR</option>
-                      <option value="Behavioral">Behavioral</option>
-                    </select>
-                  </div>
-                  <button
-                    type="submit"
-                    disabled={cpLoading}
-                    className="px-6 py-3 rounded-xl bg-gradient-to-r from-purple-500 to-indigo-600 text-white font-semibold text-sm transition disabled:opacity-50"
-                  >
-                    {cpLoading ? "Generating..." : "Generate 5 Questions"}
-                  </button>
-                  {interviewQuestions && (
-                    <div className="border-t border-slate-800 pt-4 text-sm text-slate-200 leading-7 whitespace-pre-line">
-                      {cleanPlainText(interviewQuestions)}
-                    </div>
-                  )}
-                </form>
-
-                <form
-                  onSubmit={handleEvaluateAnswer}
-                  className="bg-slate-900/75 border border-slate-800 rounded-2xl p-6 space-y-4"
-                >
-                  <h3 className="text-base font-semibold text-white">Evaluate Your Answer</h3>
-                  <input
-                    type="text"
-                    required
-                    placeholder="Paste the interview question"
-                    value={evalQuestion}
-                    onChange={(e) => setEvalQuestion(e.target.value)}
-                    className="w-full px-4 py-3 rounded-xl bg-slate-950/80 border border-slate-700 text-white focus:outline-none focus:border-emerald-400"
-                  />
-                  <textarea
-                    rows={4}
-                    required
-                    placeholder="Type your answer here..."
-                    value={evalAnswer}
-                    onChange={(e) => setEvalAnswer(e.target.value)}
-                    className="w-full px-4 py-3 rounded-xl bg-slate-950/80 border border-slate-700 text-white focus:outline-none focus:border-emerald-400"
-                  />
-                  <button
-                    type="submit"
-                    disabled={cpLoading}
-                    className="px-6 py-3 rounded-xl bg-gradient-to-r from-emerald-500 to-teal-600 text-white font-semibold text-sm transition disabled:opacity-50"
-                  >
-                    {cpLoading ? "Evaluating..." : "Evaluate Answer"}
-                  </button>
-                </form>
-              </div>
-            )}
+            {cpSubTab === "interview" && <LiveMockInterview />}
 
             {cpResult && (
               <div className="bg-slate-900/75 border border-cyan-500/30 rounded-2xl p-6 space-y-2 shadow-xl">
