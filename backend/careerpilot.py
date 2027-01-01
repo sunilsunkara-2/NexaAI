@@ -123,7 +123,7 @@ class CommCoachRequest(BaseModel):
 
 
 class PrepQuestionRequest(BaseModel):
-    category: str  # "DSA" or "Aptitude"
+    category: str  # "DSA" | "Aptitude" | "LeetCode" | "HackerRank" | "Hackathon"
     topic: str
     difficulty: str = "Medium"
 
@@ -450,31 +450,61 @@ async def communication_coach(
     return {"agent": "Communication Coach", "mode": mode, "feedback": feedback}
 
 
-# Module 8: DSA & Aptitude Prep
+# Module 8: DSA, LeetCode, HackerRank, Hackathon & Aptitude Prep
 @router.post("/prep/generate")
 async def generate_prep_question(
     req: PrepQuestionRequest, current_user: dict = Depends(get_current_user)
 ):
+    if req.category == "LeetCode":
+        style = (
+            "Format like a real LeetCode problem: Problem Title, Problem Statement, "
+            "2 Examples with Input/Output/Explanation, and Constraints."
+        )
+    elif req.category == "HackerRank":
+        style = (
+            "Format like a real HackerRank coding challenge: Problem Statement, "
+            "Input Format, Output Format, Constraints, Sample Input, Sample Output, and Explanation."
+        )
+    elif req.category == "Hackathon":
+        style = (
+            "Generate a realistic Hackathon problem statement: Challenge Title, Real-World Problem, "
+            "Key Features Required, Suggested Tech Stack, and Judging Criteria (Innovation, Feasibility, Impact)."
+        )
+    else:
+        style = "Show: Topic, Question, and Constraints or Hints."
+
     question = run_agent(
-        f"You are an expert placement preparation coach for B.Tech students. "
-        f"Generate 1 fresh {req.difficulty} {req.category} practice question on the topic: {req.topic}. "
-        f"Show: Topic, Question, and Constraints or Hints.",
+        f"You are an expert placement and coding competition coach for B.Tech students. "
+        f"Generate 1 fresh {req.difficulty} {req.category} practice prompt on the topic: {req.topic}. "
+        f"{style}",
         f"Category: {req.category}\nTopic: {req.topic}\nDifficulty: {req.difficulty}",
     )
-    return {"agent": "DSA & Aptitude Coach", "question": question}
+    return {"agent": "Coding & Prep Coach", "question": question}
 
 
 @router.post("/prep/evaluate")
 async def evaluate_prep_answer(
     req: PrepEvaluateRequest, current_user: dict = Depends(get_current_user)
 ):
+    if req.category == "Hackathon":
+        eval_guide = (
+            "1. Score out of 10.\n"
+            "2. Strengths of the proposed solution/architecture.\n"
+            "3. Missing edge cases, scalability, or MVP gaps.\n"
+            "4. How to pitch this in 2 minutes to judges.\n"
+            "5. Suggested improvements to win."
+        )
+    else:
+        eval_guide = (
+            "1. Score out of 10.\n"
+            "2. Correctness (Correct, Partially Correct, or Incorrect).\n"
+            "3. Clear step-by-step explanation.\n"
+            "4. Time and Space Complexity (for DSA/LeetCode/HackerRank) or Shortcut Trick (for Aptitude).\n"
+            "5. Better or optimal approach."
+        )
+
     feedback = run_agent(
-        f"You are an expert {req.category} evaluator. Evaluate the student's answer and show:\n"
-        "1. Score out of 10.\n"
-        "2. Correctness (Correct, Partially Correct, or Incorrect).\n"
-        "3. Clear step-by-step explanation.\n"
-        "4. Time and Space Complexity (for DSA) or Shortcut Trick (for Aptitude).\n"
-        "5. Better or optimal approach.",
+        f"You are an expert {req.category} evaluator. Evaluate the student's answer and show:\n{eval_guide}",
         f"Topic: {req.topic}\nQuestion: {req.question}\nStudent Answer: {req.user_answer}",
     )
     await prep_logs_collection.insert_one(
@@ -488,7 +518,7 @@ async def evaluate_prep_answer(
             "created_at": datetime.now(timezone.utc),
         }
     )
-    return {"agent": "DSA & Aptitude Coach", "feedback": feedback}
+    return {"agent": "Coding & Prep Coach", "feedback": feedback}
 
 
 @router.get("/prep/stats")
@@ -496,7 +526,7 @@ async def get_prep_stats(current_user: dict = Depends(get_current_user)):
     uid = current_user["id"]
     total = await prep_logs_collection.count_documents({"user_id": uid})
     dsa_count = await prep_logs_collection.count_documents(
-        {"user_id": uid, "category": "DSA"}
+        {"user_id": uid, "category": {"$in": ["DSA", "LeetCode", "HackerRank"]}}
     )
     apt_count = await prep_logs_collection.count_documents(
         {"user_id": uid, "category": "Aptitude"}

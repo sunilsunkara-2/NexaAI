@@ -11,28 +11,56 @@ function cleanPlainText(text: string): string {
     .trim();
 }
 
-const DSA_TOPICS = [
-  "Arrays & Hashing",
-  "Two Pointers & Sliding Window",
-  "Strings",
-  "Linked Lists",
-  "Stacks & Queues",
-  "Trees & Graphs",
-  "Dynamic Programming",
-];
+type PrepCategory = "DSA" | "Aptitude" | "LeetCode" | "HackerRank" | "Hackathon";
 
-const APTITUDE_TOPICS = [
-  "Quantitative (Percentages, Ratios, Profit & Loss)",
-  "Time, Speed, Distance & Work",
-  "Probability & Permutations",
-  "Logical Reasoning & Puzzles",
-  "Data Interpretation",
-  "Verbal Ability",
-];
+const TOPIC_MAP: Record<PrepCategory, string[]> = {
+  DSA: [
+    "Arrays & Hashing",
+    "Two Pointers & Sliding Window",
+    "Strings",
+    "Linked Lists",
+    "Stacks & Queues",
+    "Trees & Graphs",
+    "Dynamic Programming",
+  ],
+  LeetCode: [
+    "Top Interview 150 (Arrays/Strings)",
+    "Binary Search & Sorting",
+    "Backtracking & Recursion",
+    "Heaps & Priority Queues",
+    "Graphs (BFS/DFS/Shortest Path)",
+    "Dynamic Programming (1D & 2D)",
+    "System Design / OOP",
+  ],
+  HackerRank: [
+    "Problem Solving (Algorithms)",
+    "SQL & Database Queries",
+    "Python / Java Implementation",
+    "String Manipulation & Regex",
+    "Bit Manipulation & Math",
+    "Data Structures (Trees/Tries)",
+  ],
+  Hackathon: [
+    "AI / Generative AI Agents",
+    "EdTech & Student Productivity",
+    "FinTech & Personal Finance",
+    "Climate / Sustainability Data",
+    "HealthTech & Wellness",
+    "Smart Campus / Local Business",
+  ],
+  Aptitude: [
+    "Quantitative (Percentages, Ratios, Profit & Loss)",
+    "Time, Speed, Distance & Work",
+    "Probability & Permutations",
+    "Logical Reasoning & Puzzles",
+    "Data Interpretation",
+    "Verbal Ability",
+  ],
+};
 
 export default function DsaAptitudePrep() {
-  const [category, setCategory] = useState<"DSA" | "Aptitude">("DSA");
-  const [topic, setTopic] = useState(DSA_TOPICS[0]);
+  const [category, setCategory] = useState<PrepCategory>("DSA");
+  const [topic, setTopic] = useState(TOPIC_MAP.DSA[0]);
   const [difficulty, setDifficulty] = useState<"Easy" | "Medium" | "Hard">("Medium");
   const [question, setQuestion] = useState("");
   const [userAnswer, setUserAnswer] = useState("");
@@ -40,9 +68,9 @@ export default function DsaAptitudePrep() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
 
-  function handleCategoryChange(next: "DSA" | "Aptitude") {
+  function handleCategoryChange(next: PrepCategory) {
     setCategory(next);
-    setTopic(next === "DSA" ? DSA_TOPICS[0] : APTITUDE_TOPICS[0]);
+    setTopic(TOPIC_MAP[next][0]);
     setQuestion("");
     setUserAnswer("");
     setFeedback("");
@@ -89,7 +117,7 @@ export default function DsaAptitudePrep() {
     }
   }
 
-  const topics = category === "DSA" ? DSA_TOPICS : APTITUDE_TOPICS;
+  const topics = TOPIC_MAP[category];
 
   return (
     <div className="space-y-6">
@@ -100,28 +128,32 @@ export default function DsaAptitudePrep() {
       )}
 
       <div className="bg-slate-900/75 border border-slate-800 rounded-2xl p-6 space-y-4">
-        <div className="flex flex-wrap items-center justify-between gap-4">
+        <div className="flex flex-col gap-3">
           <div>
-            <h2 className="text-lg font-semibold text-white">DSA & Aptitude Prep</h2>
+            <h2 className="text-lg font-semibold text-white">
+              DSA, LeetCode, HackerRank, Hackathon & Aptitude Prep
+            </h2>
             <p className="text-xs text-slate-400">
-              Generate topic-based placement questions and get instant complexity/shortcut feedback.
+              Generate real coding, SQL, hackathon, and aptitude prompts with instant evaluation.
             </p>
           </div>
-          <div className="inline-flex p-1 rounded-xl bg-slate-950/80 border border-slate-800">
-            {(["DSA", "Aptitude"] as const).map((cat) => (
-              <button
-                key={cat}
-                type="button"
-                onClick={() => handleCategoryChange(cat)}
-                className={`px-4 py-1.5 rounded-lg text-xs font-semibold transition ${
-                  category === cat
-                    ? "bg-gradient-to-r from-cyan-500 to-indigo-600 text-white"
-                    : "text-slate-400 hover:text-white"
-                }`}
-              >
-                {cat}
-              </button>
-            ))}
+          <div className="flex flex-wrap p-1 rounded-xl bg-slate-950/80 border border-slate-800 gap-1 w-fit">
+            {(["DSA", "LeetCode", "HackerRank", "Hackathon", "Aptitude"] as PrepCategory[]).map(
+              (cat) => (
+                <button
+                  key={cat}
+                  type="button"
+                  onClick={() => handleCategoryChange(cat)}
+                  className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold transition ${
+                    category === cat
+                      ? "bg-gradient-to-r from-cyan-500 to-indigo-600 text-white"
+                      : "text-slate-400 hover:text-white"
+                  }`}
+                >
+                  {cat}
+                </button>
+              )
+            )}
           </div>
         </div>
 
@@ -161,7 +193,7 @@ export default function DsaAptitudePrep() {
         {question && (
           <div className="p-4 rounded-xl bg-slate-950/70 border border-slate-800 space-y-2">
             <span className="text-xs font-semibold uppercase tracking-wider text-cyan-400">
-              Practice Question
+              {category} Practice Prompt
             </span>
             <p className="text-sm text-white leading-7 whitespace-pre-line">{question}</p>
           </div>
@@ -170,14 +202,16 @@ export default function DsaAptitudePrep() {
         {question && (
           <form onSubmit={handleEvaluate} className="space-y-4">
             <textarea
-              rows={5}
+              rows={6}
               required
               value={userAnswer}
               onChange={(e) => setUserAnswer(e.target.value)}
               placeholder={
-                category === "DSA"
-                  ? "Write your approach, pseudocode, or code here..."
-                  : "Write your step-by-step calculation and final answer..."
+                category === "Hackathon"
+                  ? "Describe your MVP idea, architecture, tech stack, and pitch..."
+                  : category === "Aptitude"
+                  ? "Write your step-by-step calculation and final answer..."
+                  : "Write your approach, pseudocode, SQL query, or full code here..."
               }
               className="w-full px-4 py-3 rounded-xl bg-slate-950/80 border border-slate-700 text-white text-sm font-mono focus:outline-none focus:border-emerald-400"
             />
@@ -195,7 +229,7 @@ export default function DsaAptitudePrep() {
       {feedback && (
         <div className="bg-slate-900/75 border border-emerald-500/40 rounded-2xl p-6 space-y-2 shadow-xl">
           <span className="text-xs font-semibold uppercase tracking-wider text-emerald-400">
-            Evaluation & Optimal Approach
+            Evaluation & Feedback ({category})
           </span>
           <div className="text-sm text-slate-200 leading-7 whitespace-pre-line">{feedback}</div>
         </div>
