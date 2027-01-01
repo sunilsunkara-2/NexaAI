@@ -4,6 +4,7 @@ import re
 from datetime import datetime, timezone
 from typing import List, Optional
 
+from bson import ObjectId
 from dotenv import load_dotenv
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 from google import genai
@@ -85,6 +86,27 @@ class MockInterviewEvalRequest(BaseModel):
     answer: str
 
 
+class AdaptiveNextRequest(BaseModel):
+    interview_id: Optional[str] = None
+    role: str
+    interview_type: str = "Technical"
+    history: List[dict] = []  # [{"question": "...", "answer": "..."}]
+
+
+class FinalEvaluateRequest(BaseModel):
+    interview_id: Optional[str] = None
+    role: str
+    interview_type: str = "Technical"
+    history: List[dict] = []
+
+
+class CommCoachRequest(BaseModel):
+    mode: str = "Simple English"  # "Simple English" | "Grammar Focus" | "Strict Grammar"
+    question: Optional[str] = None
+    user_answer: Optional[str] = None
+    action: str = "evaluate"  # "start" | "evaluate"
+
+
 class SupervisorRequest(BaseModel):
     message: str
 
@@ -138,7 +160,7 @@ async def career_guidance(
     return {"agent": "Career Guidance Agent", "reply": reply}
 
 
-# Module 3: Resume Analysis Agent
+# Module 3: Resume Analysis Agent (with persistent storage & delete)
 @router.post("/analyze-resume")
 async def analyze_resume(
     file: UploadFile = File(...),
@@ -170,11 +192,57 @@ async def analyze_resume(
     report_doc = {
         "user_id": current_user["id"],
         "filename": file.filename,
+        "job_description": job_description or "",
+        "resume_text": resume_text,
         "analysis": analysis,
         "created_at": datetime.now(timezone.utc),
     }
-    await resume_reports_collection.insert_one(report_doc)
-    return {"agent": "Resume Analysis Agent", "filename": file.filename, "analysis": analysis}
+    result = await resume_reports_collection.insert_one(report_doc)
+    return {
+        "id": str(result.inserted_id),
+        "agent": "Resume Analysis Agent",
+        "filename": file.filename,
+        "analysis": analysis,
+        "created_at": report_doc["created_at"].isoformat(),
+    }
+
+
+@router.get("/resumes")
+async def list_resumes(current_user: dict = Depends(get_current_user)):
+    cursor = resume_reports_collection.find({"user_id": current_user["id"]}).sort(
+        "created_at", -1
+    )
+    docs = await cursor.to_list(length=100)
+    resumes = []
+    for doc in docs:
+        resumes.append(
+            {
+                "id": str(doc["_id"]),
+                "filename": doc.get("filename", "resume.pdf"),
+                "job_description": doc.get("job_description", ""),
+                "analysis": doc.get("analysis", ""),
+                "created_at": doc["created_at"].isoformat()
+                if doc.get("created_at")
+                else "",
+            }
+        )
+    return resumes
+
+
+@router.delete("/resumes/{resume_id}")
+async def delete_resume(
+    resume_id: str, current_user: dict = Depends(get_current_user)
+):
+    if not ObjectId.is_valid(resume_id):
+        raise HTTPException(status_code=400, detail="Invalid resume ID")
+
+    result = await resume_reports_collection.delete_one(
+        {"_id": ObjectId(resume_id), "user_id": current_user["id"]}
+    )
+    if result.deleted_count == 0:
+        raise HTTPException(status_code=404, detail="Resume not found")
+
+    return {"message": "Resume deleted successfully", "id": resume_id}
 
 
 # Module 4 & 5: Job Recommendation + Skill Gap Agent
@@ -194,7 +262,7 @@ async def skill_gap_analysis(
     return {"agent": "Skill Gap Agent", "reply": reply}
 
 
-# Module 6: AI Mock Interview Agent
+# Module 6: AI Mock Interview Agent (Standard + 45-Min Adaptive)
 @router.post("/mock-interview/start")
 async def start_mock_interview(
     req: MockInterviewStartRequest, current_user: dict = Depends(get_current_user)
@@ -230,6 +298,116 @@ async def evaluate_mock_answer(
         f"Role: {req.role}\nQuestion: {req.question}\nCandidate Answer: {req.answer}",
     )
     return {"agent": "Mock Interview Agent", "feedback": feedback}
+
+
+@router.post("/mock-interview/next")
+async def next_adaptive_question(
+    req: AdaptiveNextRequest, current_user: dict = Depends(get_current_user)
+):
+    transcript = "\n\n".join(
+        f"Q{i + 1}: {item.get('question', '')}\nA{i + 1}: {item.get('answer', '')}"
+        for i, item in enumerate(req.history)
+    ) or "No questions asked yet."
+
+    if not req.history:
+        prompt = (
+            f"You are conducting a 45-minute {req.interview_type} interview for a {req.role} role. "
+            "Ask ONE clear opening question. Do not include commentary or answers."
+        )
+    else:
+        prompt = (
+            f"You are conducting a 45-minute {req.interview_type} interview for a {req.role} role. "
+            "Based on the candidate's previous answers, ask ONE relevant follow-up or next-level question "
+            "to test their depth, clarity, or weak areas. Do not repeat earlier questions. "
+            "Output ONLY the question text."
+        )
+
+    question = run_agent(prompt, f"Interview Transcript so far:\n{transcript}")
+    return {"agent": "Mock Interview Agent", "question": question}
+
+
+@router.post("/mock-interview/final-evaluate")
+async def final_interview_evaluate(
+    req: FinalEvaluateRequest, current_user: dict = Depends(get_current_user)
+):
+    transcript = "\n\n".join(
+        f"Q{i + 1}: {item.get('question', '')}\nA{i + 1}: {item.get('answer', '')}"
+        for i, item in enumerate(req.history)
+    )
+    if not transcript:
+        raise HTTPException(status_code=400, detail="No interview answers to evaluate.")
+
+    report = run_agent(
+        f"You are the Lead Interview Evaluator for a 45-minute {req.interview_type} interview "
+        f"for the {req.role} role. Evaluate the entire transcript honestly and return:\n"
+        "1. Overall Marks out of 100.\n"
+        "2. Marks breakdown: Content Knowledge, Communication Clarity, Confidence and Structure.\n"
+        "3. Key strengths shown in the answers.\n"
+        "4. Mistakes and weak areas found.\n"
+        "5. Specific improvements and sample better answers for the weakest questions.",
+        f"Full Interview Transcript:\n{transcript}",
+    )
+
+    doc = {
+        "user_id": current_user["id"],
+        "role": req.role,
+        "interview_type": req.interview_type,
+        "duration_mode": "45-minute adaptive",
+        "transcript": req.history,
+        "final_report": report,
+        "created_at": datetime.now(timezone.utc),
+    }
+    await mock_interviews_collection.insert_one(doc)
+    return {"agent": "Lead Interview Evaluator", "report": report}
+
+
+# Module 7: Daily English Communication Coach
+@router.post("/communication-coach")
+async def communication_coach(
+    req: CommCoachRequest, current_user: dict = Depends(get_current_user)
+):
+    mode = req.mode
+    if mode == "Simple English":
+        style_rule = (
+            "Mode: Simple English. Keep feedback warm, short, and easy to speak. "
+            "Rewrite any awkward sentence in simple everyday English without heavy grammar jargon."
+        )
+    elif mode == "Grammar Focus":
+        style_rule = (
+            "Mode: Grammar Focus. Point out grammar errors clearly, explain why they are wrong "
+            "in simple terms, and provide the corrected sentence."
+        )
+    else:
+        style_rule = (
+            "Mode: Strict Grammar Rule. Strictly enforce all English grammar rules including "
+            "tenses, articles (a, an, the), prepositions, subject-verb agreement, and sentence "
+            "structure. List every single mistake, state the exact grammar rule broken, give the "
+            "strictly corrected sentence, and score the answer out of 10."
+        )
+
+    if req.action == "start" or not req.user_answer:
+        question = run_agent(
+            f"You are a daily English communication coach. {style_rule} "
+            "Ask ONE realistic daily-life, college, or workplace question for the user to practice speaking.",
+            "Generate today's speaking practice question only.",
+        )
+        return {
+            "agent": "Communication Coach",
+            "mode": mode,
+            "question": question,
+            "feedback": "",
+        }
+
+    feedback = run_agent(
+        f"You are a daily English communication coach. {style_rule} "
+        "Review the user's spoken/written answer to the question. Show:\n"
+        "1. Original answer summary and whether it is correct or has errors.\n"
+        "2. Corrections based strictly on the selected mode.\n"
+        "3. A natural improved version the user can repeat aloud.\n"
+        "4. One follow-up question to keep the daily conversation going.",
+        f"Question asked: {req.question or 'Daily practice'}\nUser Answer: {req.user_answer}",
+    )
+    return {"agent": "Communication Coach", "mode": mode, "feedback": feedback}
 
 
 # Supervisor Router: Automatically dispatches to the right specialist agent

@@ -3,8 +3,9 @@
 import { useEffect, useRef, useState } from "react";
 import { apiFetch } from "@/lib/api";
 
-interface LiveMockInterviewProps {
-  onResult?: (agent: string, text: string) => void;
+interface QAItem {
+  question: string;
+  answer: string;
 }
 
 function cleanPlainText(text: string): string {
@@ -15,7 +16,13 @@ function cleanPlainText(text: string): string {
     .trim();
 }
 
-export default function LiveMockInterview({ onResult }: LiveMockInterviewProps) {
+function formatTimer(totalSeconds: number): string {
+  const mins = Math.floor(totalSeconds / 60);
+  const secs = totalSeconds % 60;
+  return `${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`;
+}
+
+export default function LiveMockInterview() {
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const recognitionRef = useRef<any>(null);
@@ -25,14 +32,17 @@ export default function LiveMockInterview({ onResult }: LiveMockInterviewProps) 
   const [cameraOn, setCameraOn] = useState(false);
   const [cameraError, setCameraError] = useState("");
 
-  const [interviewId, setInterviewId] = useState("");
-  const [questions, setQuestions] = useState<string[]>([]);
-  const [currentIndex, setCurrentIndex] = useState(0);
+  const [sessionActive, setSessionActive] = useState(false);
+  const [secondsLeft, setSecondsLeft] = useState(45 * 60);
+  const [currentQuestion, setCurrentQuestion] = useState("");
   const [answer, setAnswer] = useState("");
+  const [history, setHistory] = useState<QAItem[]>([]);
+
   const [isListening, setIsListening] = useState(false);
   const [isSpeaking, setIsSpeaking] = useState(false);
+  const [speakerMuted, setSpeakerMuted] = useState(false);
   const [loading, setLoading] = useState(false);
-  const [feedback, setFeedback] = useState("");
+  const [finalReport, setFinalReport] = useState("");
   const [error, setError] = useState("");
 
   useEffect(() => {
@@ -43,22 +53,27 @@ export default function LiveMockInterview({ onResult }: LiveMockInterviewProps) 
     };
   }, []);
 
+  useEffect(() => {
+    if (!sessionActive) return;
+    if (secondsLeft <= 0) {
+      handleEndInterview();
+      return;
+    }
+    const timer = setInterval(() => {
+      setSecondsLeft((prev) => (prev > 0 ? prev - 1 : 0));
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [sessionActive, secondsLeft]);
+
   async function startCamera() {
     setCameraError("");
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({
-        video: true,
-        audio: false,
-      });
+      const stream = await navigator.mediaDevices.getUserMedia({ video: true, audio: false });
       streamRef.current = stream;
-      if (videoRef.current) {
-        videoRef.current.srcObject = stream;
-      }
+      if (videoRef.current) videoRef.current.srcObject = stream;
       setCameraOn(true);
     } catch (err: any) {
-      setCameraError(
-        err?.message || "Camera access denied. Allow webcam permission in your browser."
-      );
+      setCameraError(err?.message || "Camera access denied. Allow webcam permission in your browser.");
     }
   }
 
@@ -67,18 +82,17 @@ export default function LiveMockInterview({ onResult }: LiveMockInterviewProps) 
       streamRef.current.getTracks().forEach((track) => track.stop());
       streamRef.current = null;
     }
-    if (videoRef.current) {
-      videoRef.current.srcObject = null;
-    }
+    if (videoRef.current) videoRef.current.srcObject = null;
     setCameraOn(false);
   }
 
-  function speakQuestion(text: string) {
+  function speakText(text: string, force = false) {
     if (typeof window === "undefined" || !("speechSynthesis" in window)) return;
+    if (speakerMuted && !force) return;
+    stopListening();
     window.speechSynthesis.cancel();
     const utterance = new SpeechSynthesisUtterance(text);
     utterance.rate = 0.98;
-    utterance.pitch = 1;
     utterance.onstart = () => setIsSpeaking(true);
     utterance.onend = () => setIsSpeaking(false);
     utterance.onerror = () => setIsSpeaking(false);
@@ -92,19 +106,27 @@ export default function LiveMockInterview({ onResult }: LiveMockInterviewProps) 
     setIsSpeaking(false);
   }
 
+  function toggleMuteSpeaker() {
+    setSpeakerMuted((prev) => {
+      const next = !prev;
+      if (next) stopSpeaking();
+      return next;
+    });
+  }
+
   function startListening() {
     setError("");
+    stopSpeaking();
     const SpeechRecognition =
       (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
     if (!SpeechRecognition) {
-      setError("Speech recognition is not supported in this browser. Please use Chrome or Edge.");
+      setError("Speech recognition is not supported in this browser. Use Chrome or Edge.");
       return;
     }
     const recognition = new SpeechRecognition();
     recognition.lang = "en-US";
     recognition.continuous = true;
     recognition.interimResults = true;
-
     recognition.onresult = (event: any) => {
       let transcript = "";
       for (let i = 0; i < event.results.length; i++) {
@@ -112,15 +134,8 @@ export default function LiveMockInterview({ onResult }: LiveMockInterviewProps) 
       }
       setAnswer(transcript.trim());
     };
-
-    recognition.onerror = () => {
-      setIsListening(false);
-    };
-
-    recognition.onend = () => {
-      setIsListening(false);
-    };
-
+    recognition.onerror = () => setIsListening(false);
+    recognition.onend = () => setIsListening(false);
     recognitionRef.current = recognition;
     recognition.start();
     setIsListening(true);
@@ -134,89 +149,98 @@ export default function LiveMockInterview({ onResult }: LiveMockInterviewProps) 
     setIsListening(false);
   }
 
-  function parseQuestions(raw: string): string[] {
-    const cleaned = cleanPlainText(raw);
-    const lines = cleaned
-      .split("\n")
-      .map((line) => line.trim())
-      .filter((line) => line.length > 5);
-    return lines.length > 0 ? lines : [cleaned];
-  }
-
-  async function handleStartInterview(e: React.FormEvent) {
+  async function handleStartSession(e: React.FormEvent) {
     e.preventDefault();
     if (!role.trim()) return;
     setError("");
-    setFeedback("");
+    setFinalReport("");
+    setHistory([]);
     setAnswer("");
     setLoading(true);
     try {
-      const data = await apiFetch("/careerpilot/mock-interview/start", {
+      const data = await apiFetch("/careerpilot/mock-interview/next", {
         method: "POST",
         body: JSON.stringify({
           role: role.trim(),
           interview_type: interviewType,
+          history: [],
         }),
       });
-      setInterviewId(data.interview_id);
-      const parsed = parseQuestions(data.questions);
-      setQuestions(parsed);
-      setCurrentIndex(0);
-      if (!cameraOn) {
-        await startCamera();
-      }
-      if (parsed[0]) {
-        speakQuestion(parsed[0]);
-      }
+      setCurrentQuestion(data.question);
+      setSecondsLeft(45 * 60);
+      setSessionActive(true);
+      if (!cameraOn) await startCamera();
+      speakText(data.question);
     } catch (err: any) {
-      setError(err.message || "Failed to start mock interview");
+      setError(err.message || "Failed to start interview");
     } finally {
       setLoading(false);
     }
   }
 
-  async function handleEvaluateAnswer(e: React.FormEvent) {
+  async function handleSubmitAndNext(e: React.FormEvent) {
     e.preventDefault();
-    const currentQ = questions[currentIndex];
-    if (!currentQ || !answer.trim()) return;
+    if (!currentQuestion || !answer.trim()) return;
     stopListening();
     stopSpeaking();
     setError("");
-    setFeedback("");
     setLoading(true);
+    const updatedHistory = [...history, { question: currentQuestion, answer: answer.trim() }];
+    setHistory(updatedHistory);
+    setAnswer("");
     try {
-      const data = await apiFetch("/careerpilot/mock-interview/evaluate", {
+      const data = await apiFetch("/careerpilot/mock-interview/next", {
         method: "POST",
         body: JSON.stringify({
-          interview_id: interviewId || null,
           role: role.trim(),
-          question: currentQ,
-          answer: answer.trim(),
+          interview_type: interviewType,
+          history: updatedHistory,
         }),
       });
-      const cleaned = cleanPlainText(data.feedback);
-      setFeedback(cleaned);
-      if (onResult) onResult(data.agent, cleaned);
+      setCurrentQuestion(data.question);
+      speakText(data.question);
     } catch (err: any) {
-      setError(err.message || "Failed to evaluate answer");
+      setError(err.message || "Failed to generate next question");
     } finally {
       setLoading(false);
     }
   }
 
-  function handleNextQuestion() {
+  async function handleEndInterview() {
     stopListening();
     stopSpeaking();
-    setAnswer("");
-    setFeedback("");
-    const next = currentIndex + 1;
-    if (next < questions.length) {
-      setCurrentIndex(next);
-      speakQuestion(questions[next]);
+    setSessionActive(false);
+    const finalHistory =
+      currentQuestion && answer.trim()
+        ? [...history, { question: currentQuestion, answer: answer.trim() }]
+        : history;
+
+    if (finalHistory.length === 0) {
+      setError("Answer at least one question before ending the interview.");
+      return;
+    }
+
+    setHistory(finalHistory);
+    setError("");
+    setLoading(true);
+    try {
+      const data = await apiFetch("/careerpilot/mock-interview/final-evaluate", {
+        method: "POST",
+        body: JSON.stringify({
+          role: role.trim(),
+          interview_type: interviewType,
+          history: finalHistory,
+        }),
+      });
+      setFinalReport(cleanPlainText(data.report));
+      setCurrentQuestion("");
+      setAnswer("");
+    } catch (err: any) {
+      setError(err.message || "Failed to evaluate interview");
+    } finally {
+      setLoading(false);
     }
   }
-
-  const activeQuestion = questions[currentIndex];
 
   return (
     <div className="space-y-6">
@@ -227,19 +251,25 @@ export default function LiveMockInterview({ onResult }: LiveMockInterviewProps) 
       )}
 
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-        {/* Webcam Panel */}
         <div className="bg-slate-900/75 border border-slate-800 rounded-2xl p-5 space-y-4">
           <div className="flex items-center justify-between">
             <h3 className="text-sm font-semibold text-white">Candidate Camera</h3>
-            <span
-              className={`text-xs px-2.5 py-1 rounded-full ${
-                cameraOn
-                  ? "bg-emerald-500/20 text-emerald-300 border border-emerald-500/30"
-                  : "bg-slate-800 text-slate-400"
-              }`}
-            >
-              {cameraOn ? "Camera Live" : "Camera Off"}
-            </span>
+            <div className="flex items-center gap-2">
+              {sessionActive && (
+                <span className="text-xs font-mono px-2.5 py-1 rounded-full bg-amber-500/20 text-amber-300 border border-amber-500/30">
+                  {formatTimer(secondsLeft)}
+                </span>
+              )}
+              <span
+                className={`text-xs px-2.5 py-1 rounded-full ${
+                  cameraOn
+                    ? "bg-emerald-500/20 text-emerald-300 border border-emerald-500/30"
+                    : "bg-slate-800 text-slate-400"
+                }`}
+              >
+                {cameraOn ? "Camera Live" : "Camera Off"}
+              </span>
+            </div>
           </div>
 
           <div className="relative aspect-video rounded-xl overflow-hidden bg-slate-950 border border-slate-800 flex items-center justify-center">
@@ -252,14 +282,12 @@ export default function LiveMockInterview({ onResult }: LiveMockInterviewProps) 
             />
             {!cameraOn && (
               <p className="text-xs text-slate-500 px-4 text-center">
-                Click Start Camera to enable your webcam for the mock interview.
+                Camera will turn on automatically when the 45-minute interview starts.
               </p>
             )}
           </div>
-
           {cameraError && <p className="text-xs text-red-400">{cameraError}</p>}
-
-          <div className="flex gap-3">
+          <div className="flex flex-wrap gap-3">
             {!cameraOn ? (
               <button
                 type="button"
@@ -277,15 +305,26 @@ export default function LiveMockInterview({ onResult }: LiveMockInterviewProps) 
                 Stop Camera
               </button>
             )}
+
+            <button
+              type="button"
+              onClick={toggleMuteSpeaker}
+              className={`px-4 py-2 rounded-xl text-xs font-semibold border transition ${
+                speakerMuted
+                  ? "bg-amber-500/20 border-amber-500/40 text-amber-300 hover:bg-amber-500/30"
+                  : "bg-slate-800 border-slate-700 text-slate-200 hover:bg-slate-700"
+              }`}
+            >
+              {speakerMuted ? "AI Speaker: MUTED" : "AI Speaker: ON"}
+            </button>
           </div>
         </div>
 
-        {/* Interview Setup Panel */}
         <form
-          onSubmit={handleStartInterview}
+          onSubmit={handleStartSession}
           className="bg-slate-900/75 border border-slate-800 rounded-2xl p-5 space-y-4"
         >
-          <h3 className="text-sm font-semibold text-white">Start AI Mock Interview</h3>
+          <h3 className="text-sm font-semibold text-white">45-Minute Adaptive AI Interview</h3>
           <div className="space-y-3">
             <div>
               <label className="block text-xs text-slate-400 mb-1">Target Role</label>
@@ -294,8 +333,8 @@ export default function LiveMockInterview({ onResult }: LiveMockInterviewProps) 
                 required
                 value={role}
                 onChange={(e) => setRole(e.target.value)}
-                placeholder="e.g., Software Engineer"
-                className="w-full px-4 py-2.5 rounded-xl bg-slate-950/80 border border-slate-700 text-white text-sm focus:outline-none focus:border-purple-400"
+                disabled={sessionActive}
+                className="w-full px-4 py-2.5 rounded-xl bg-slate-950/80 border border-slate-700 text-white text-sm focus:outline-none focus:border-purple-400 disabled:opacity-60"
               />
             </div>
             <div>
@@ -303,70 +342,89 @@ export default function LiveMockInterview({ onResult }: LiveMockInterviewProps) 
               <select
                 value={interviewType}
                 onChange={(e) => setInterviewType(e.target.value)}
-                className="w-full px-4 py-2.5 rounded-xl bg-slate-950/80 border border-slate-700 text-white text-sm focus:outline-none focus:border-purple-400"
+                disabled={sessionActive}
+                className="w-full px-4 py-2.5 rounded-xl bg-slate-950/80 border border-slate-700 text-white text-sm focus:outline-none focus:border-purple-400 disabled:opacity-60"
               >
                 <option value="Technical">Technical</option>
                 <option value="HR">HR</option>
-                <option value="Behavioral">Behavioral</option>
+                <option value="Communication">Communication</option>
               </select>
             </div>
           </div>
 
-          <button
-            type="submit"
-            disabled={loading}
-            className="w-full px-5 py-3 rounded-xl bg-gradient-to-r from-purple-500 to-indigo-600 hover:from-purple-400 hover:to-indigo-500 text-white font-semibold text-sm transition disabled:opacity-50"
-          >
-            {loading && questions.length === 0
-              ? "Preparing Interview..."
-              : "Start Live Interview (Camera + AI Voice)"}
-          </button>
+          {!sessionActive ? (
+            <button
+              type="submit"
+              disabled={loading}
+              className="w-full px-5 py-3 rounded-xl bg-gradient-to-r from-purple-500 to-indigo-600 hover:from-purple-400 hover:to-indigo-500 text-white font-semibold text-sm transition disabled:opacity-50"
+            >
+              {loading ? "Starting..." : "Start 45-Min Adaptive Interview"}
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={handleEndInterview}
+              disabled={loading}
+              className="w-full px-5 py-3 rounded-xl bg-gradient-to-r from-rose-500 to-orange-600 hover:from-rose-400 hover:to-orange-500 text-white font-semibold text-sm transition disabled:opacity-50"
+            >
+              {loading ? "Evaluating..." : "End Interview & Get Marks"}
+            </button>
+          )}
 
           <p className="text-xs text-slate-500">
-            The AI will turn on your webcam, generate 5 questions, and read each question aloud. Answer by voice or by typing.
+            Answered so far: {history.length} questions. Each next question adapts to your previous answer.
           </p>
         </form>
       </div>
 
-      {/* Active Question & Voice Answer Panel */}
-      {activeQuestion && (
+      {sessionActive && currentQuestion && (
         <div className="bg-slate-900/75 border border-purple-500/30 rounded-2xl p-6 space-y-5">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <span className="text-xs font-semibold uppercase tracking-wider text-purple-400">
-              Question {currentIndex + 1} of {questions.length}
+              Question {history.length + 1} ({interviewType})
             </span>
-            <div className="flex gap-2">
-              <button
-                type="button"
-                onClick={() => speakQuestion(activeQuestion)}
-                className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs text-cyan-300 transition"
-              >
-                {isSpeaking ? "Speaking..." : "Read Question Aloud"}
-              </button>
-              {currentIndex + 1 < questions.length && (
+            <div className="flex flex-wrap gap-2">
+              {isSpeaking && (
                 <button
                   type="button"
-                  onClick={handleNextQuestion}
-                  className="px-3 py-1.5 rounded-lg bg-indigo-500/20 hover:bg-indigo-500/30 border border-indigo-500/40 text-xs text-indigo-300 transition"
+                  onClick={stopSpeaking}
+                  className="px-3 py-1.5 rounded-lg bg-red-500/20 hover:bg-red-500/30 border border-red-500/40 text-xs font-semibold text-red-300 transition"
                 >
-                  Next Question
+                  Stop AI Talking
                 </button>
               )}
+              <button
+                type="button"
+                onClick={toggleMuteSpeaker}
+                className={`px-3 py-1.5 rounded-lg text-xs font-semibold border transition ${
+                  speakerMuted
+                    ? "bg-amber-500/20 border-amber-500/40 text-amber-300"
+                    : "bg-slate-800 border-slate-700 text-slate-300 hover:bg-slate-700"
+                }`}
+              >
+                {speakerMuted ? "Unmute Speaker" : "Mute Speaker"}
+              </button>
+              <button
+                type="button"
+                onClick={() => speakText(currentQuestion, true)}
+                className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs text-cyan-300 transition"
+              >
+                {isSpeaking ? "Speaking..." : "Repeat Question Aloud"}
+              </button>
             </div>
           </div>
 
-          <p className="text-base text-white font-medium leading-7">{activeQuestion}</p>
+          <p className="text-base text-white font-medium leading-7">{currentQuestion}</p>
 
-          <form onSubmit={handleEvaluateAnswer} className="space-y-4">
+          <form onSubmit={handleSubmitAndNext} className="space-y-4">
             <textarea
               rows={4}
               required
               value={answer}
               onChange={(e) => setAnswer(e.target.value)}
-              placeholder="Speak your answer using the mic button or type it here..."
+              placeholder="Speak your answer or type it here..."
               className="w-full px-4 py-3 rounded-xl bg-slate-950/80 border border-slate-700 text-white text-sm focus:outline-none focus:border-emerald-400"
             />
-
             <div className="flex flex-wrap gap-3">
               {!isListening ? (
                 <button
@@ -385,27 +443,26 @@ export default function LiveMockInterview({ onResult }: LiveMockInterviewProps) 
                   Stop Recording
                 </button>
               )}
-
               <button
                 type="submit"
                 disabled={loading || !answer.trim()}
-                className="px-6 py-2.5 rounded-xl bg-gradient-to-r from-emerald-500 to-teal-600 hover:from-emerald-400 hover:to-teal-500 text-white text-xs font-semibold transition disabled:opacity-50"
+                className="px-6 py-2.5 rounded-xl bg-gradient-to-r from-emerald-500 to-teal-600 text-white text-xs font-semibold transition disabled:opacity-50"
               >
-                {loading ? "Evaluating..." : "Submit and Evaluate Answer"}
+                {loading ? "Generating Next..." : "Submit & Next Question"}
               </button>
             </div>
           </form>
+        </div>
+      )}
 
-          {feedback && (
-            <div className="border-t border-slate-800 pt-4 space-y-2">
-              <span className="text-xs font-semibold uppercase tracking-wider text-emerald-400">
-                AI Evaluation Feedback
-              </span>
-              <div className="text-sm text-slate-200 leading-7 whitespace-pre-line">
-                {feedback}
-              </div>
-            </div>
-          )}
+      {finalReport && (
+        <div className="bg-slate-900/75 border border-emerald-500/40 rounded-2xl p-6 space-y-2 shadow-xl">
+          <span className="text-xs font-semibold uppercase tracking-wider text-emerald-400">
+            Final Interview Marks & Improvement Report
+          </span>
+          <div className="text-sm text-slate-200 leading-7 whitespace-pre-line">
+            {finalReport}
+          </div>
         </div>
       )}
     </div>

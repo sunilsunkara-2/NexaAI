@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import Navbar from "@/components/Navbar";
 import Footer from "@/components/Footer";
 import LiveMockInterview from "@/components/LiveMockInterview";
+import CommunicationCoach from "@/components/CommunicationCoach";
 import { apiFetch, clearToken, getToken } from "@/lib/api";
 
 interface Task {
@@ -34,6 +35,14 @@ interface RagSource {
   page: number;
   pdf_id: string;
   score: number;
+}
+
+interface SavedResume {
+  id: string;
+  filename: string;
+  job_description?: string;
+  analysis: string;
+  created_at: string;
 }
 
 function cleanPlainText(text: string): string {
@@ -70,7 +79,9 @@ export default function DashboardPage() {
   const [pdfLoading, setPdfLoading] = useState(false);
 
   // CareerPilot AI state
-  const [cpSubTab, setCpSubTab] = useState<"ask" | "profile" | "resume" | "skillgap" | "interview">("ask");
+  const [cpSubTab, setCpSubTab] = useState<
+    "ask" | "profile" | "resume" | "skillgap" | "interview" | "comm"
+  >("ask");
   const [cpLoading, setCpLoading] = useState(false);
   const [cpAgentName, setCpAgentName] = useState("");
   const [cpResult, setCpResult] = useState("");
@@ -86,6 +97,7 @@ export default function DashboardPage() {
 
   const [resumeFile, setResumeFile] = useState<File | null>(null);
   const [resumeJd, setResumeJd] = useState("");
+  const [savedResumes, setSavedResumes] = useState<SavedResume[]>([]);
 
   const [gapRole, setGapRole] = useState("");
   const [gapSkills, setGapSkills] = useState("");
@@ -112,6 +124,7 @@ export default function DashboardPage() {
     loadChatHistory();
     loadSavedPdfs();
     loadCareerProfile();
+    loadSavedResumes();
   }, [router]);
 
   async function loadTasks() {
@@ -151,6 +164,24 @@ export default function DashboardPage() {
         setCpTargetRole(data.profile.target_role || "");
       }
     } catch {
+    }
+  }
+
+  async function loadSavedResumes() {
+    try {
+      const data = await apiFetch("/careerpilot/resumes");
+      setSavedResumes(data);
+    } catch {
+    }
+  }
+
+  async function handleDeleteResume(resumeId: string) {
+    setError("");
+    try {
+      await apiFetch(`/careerpilot/resumes/${resumeId}`, { method: "DELETE" });
+      setSavedResumes((prev) => prev.filter((r) => r.id !== resumeId));
+    } catch (err: any) {
+      setError(err.message || "Failed to delete resume");
     }
   }
 
@@ -364,6 +395,8 @@ export default function DashboardPage() {
       });
       setCpAgentName(data.agent);
       setCpResult(data.analysis);
+      setResumeFile(null);
+      await loadSavedResumes();
     } catch (err: any) {
       setError(err.message || "Resume analysis failed");
     } finally {
@@ -732,6 +765,7 @@ export default function DashboardPage() {
                 { id: "resume", label: "Resume Analyzer" },
                 { id: "skillgap", label: "Skill Gap" },
                 { id: "interview", label: "Mock Interview" },
+                { id: "comm", label: "Daily Coach" },
               ].map((sub) => (
                 <button
                   key={sub.id}
@@ -846,33 +880,88 @@ export default function DashboardPage() {
             )}
 
             {cpSubTab === "resume" && (
-              <form
-                onSubmit={handleAnalyzeResume}
-                className="bg-slate-900/75 border border-slate-800 rounded-2xl p-6 space-y-4"
-              >
-                <h2 className="text-lg font-semibold text-white">Resume Analysis Agent</h2>
-                <input
-                  type="file"
-                  accept=".pdf"
-                  required
-                  onChange={(e) => setResumeFile(e.target.files?.[0] || null)}
-                  className="block w-full text-sm text-slate-300 file:mr-4 file:py-2.5 file:px-4 file:rounded-xl file:border-0 file:text-sm file:font-semibold file:bg-indigo-500/20 file:text-indigo-300"
-                />
-                <textarea
-                  rows={4}
-                  placeholder="Paste target job description here (optional for ATS match scoring)"
-                  value={resumeJd}
-                  onChange={(e) => setResumeJd(e.target.value)}
-                  className="w-full px-4 py-3 rounded-xl bg-slate-950/80 border border-slate-700 text-white focus:outline-none focus:border-indigo-400"
-                />
-                <button
-                  type="submit"
-                  disabled={cpLoading || !resumeFile}
-                  className="px-6 py-3 rounded-xl bg-gradient-to-r from-indigo-500 to-purple-600 text-white font-semibold text-sm transition disabled:opacity-50"
+              <div className="space-y-6">
+                <form
+                  onSubmit={handleAnalyzeResume}
+                  className="bg-slate-900/75 border border-slate-800 rounded-2xl p-6 space-y-4"
                 >
-                  {cpLoading ? "Analyzing..." : "Analyze Resume"}
-                </button>
-              </form>
+                  <h2 className="text-lg font-semibold text-white">Resume Analysis Agent</h2>
+                  <input
+                    type="file"
+                    accept=".pdf"
+                    required
+                    onChange={(e) => setResumeFile(e.target.files?.[0] || null)}
+                    className="block w-full text-sm text-slate-300 file:mr-4 file:py-2.5 file:px-4 file:rounded-xl file:border-0 file:text-sm file:font-semibold file:bg-indigo-500/20 file:text-indigo-300"
+                  />
+                  <textarea
+                    rows={4}
+                    placeholder="Paste target job description here (optional for ATS match scoring)"
+                    value={resumeJd}
+                    onChange={(e) => setResumeJd(e.target.value)}
+                    className="w-full px-4 py-3 rounded-xl bg-slate-950/80 border border-slate-700 text-white focus:outline-none focus:border-indigo-400"
+                  />
+                  <button
+                    type="submit"
+                    disabled={cpLoading || !resumeFile}
+                    className="px-6 py-3 rounded-xl bg-gradient-to-r from-indigo-500 to-purple-600 text-white font-semibold text-sm transition disabled:opacity-50"
+                  >
+                    {cpLoading ? "Analyzing..." : "Upload & Analyze Resume"}
+                  </button>
+                </form>
+
+                <div className="bg-slate-900/75 border border-slate-800 rounded-2xl p-6 space-y-3">
+                  <h3 className="text-sm font-semibold text-slate-300">
+                    Saved Resumes ({savedResumes.length})
+                  </h3>
+                  {savedResumes.length === 0 ? (
+                    <p className="text-xs text-slate-400">
+                      No saved resumes yet. Upload a PDF resume above to store it permanently until you delete it.
+                    </p>
+                  ) : (
+                    <div className="space-y-2">
+                      {savedResumes.map((res) => (
+                        <div
+                          key={res.id}
+                          className="flex items-center justify-between gap-4 bg-slate-950/70 border border-slate-800 rounded-xl px-4 py-3"
+                        >
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setCpAgentName("Resume Analysis Agent");
+                              setCpResult(res.analysis);
+                            }}
+                            className="text-left text-sm text-slate-200 hover:text-cyan-300 truncate transition"
+                          >
+                            {res.filename}
+                            <span className="block text-xs text-slate-500">
+                              Saved {res.created_at ? new Date(res.created_at).toLocaleString() : ""}
+                            </span>
+                          </button>
+                          <div className="flex items-center gap-2 shrink-0">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setCpAgentName("Resume Analysis Agent");
+                                setCpResult(res.analysis);
+                              }}
+                              className="px-3 py-1 rounded-lg text-xs font-medium text-cyan-300 hover:bg-cyan-500/10 transition"
+                            >
+                              View Report
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleDeleteResume(res.id)}
+                              className="px-3 py-1 rounded-lg text-xs font-medium text-red-400 hover:bg-red-500/10 transition"
+                            >
+                              Delete
+                            </button>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </div>
             )}
 
             {cpSubTab === "skillgap" && (
@@ -907,6 +996,8 @@ export default function DashboardPage() {
             )}
 
             {cpSubTab === "interview" && <LiveMockInterview />}
+
+            {cpSubTab === "comm" && <CommunicationCoach />}
 
             {cpResult && (
               <div className="bg-slate-900/75 border border-cyan-500/30 rounded-2xl p-6 space-y-2 shadow-xl">
