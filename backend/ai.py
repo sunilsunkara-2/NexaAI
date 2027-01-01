@@ -1,6 +1,8 @@
 import io
 import os
 from datetime import datetime, timezone
+from typing import Optional
+
 from dotenv import load_dotenv
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 from google import genai
@@ -8,7 +10,8 @@ from pydantic import BaseModel
 from pypdf import PdfReader
 
 from auth import get_current_user
-from database import chats_collection
+from database import chats_collection, chunks_collection, pdfs_collection
+from rag import ingest_pdf_to_mongo, query_rag
 
 load_dotenv()
 
@@ -28,6 +31,11 @@ def get_gemini_client() -> genai.Client:
 
 class ChatRequest(BaseModel):
     message: str
+
+
+class RagQueryRequest(BaseModel):
+    question: str
+    pdf_id: Optional[str] = None
 
 
 @router.post("/chat")
@@ -110,3 +118,79 @@ async def pdf_qa(
         raise HTTPException(status_code=500, detail=f"AI error: {str(e)}")
 
     return {"filename": file.filename, "question": question, "answer": answer}
+
+
+@router.post("/upload-pdf")
+async def upload_pdf(
+    file: UploadFile = File(...),
+    current_user: dict = Depends(get_current_user),
+):
+    if not file.filename or not file.filename.lower().endswith(".pdf"):
+        raise HTTPException(status_code=400, detail="Only PDF files are supported")
+
+    pdf_bytes = await file.read()
+    try:
+        result = await ingest_pdf_to_mongo(
+            chunks_collection=chunks_collection,
+            pdfs_collection=pdfs_collection,
+            user_id=current_user["id"],
+            filename=file.filename,
+            file_bytes=pdf_bytes,
+        )
+        return result
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Ingestion error: {str(e)}")
+
+
+@router.get("/pdfs")
+async def list_pdfs(current_user: dict = Depends(get_current_user)):
+    cursor = pdfs_collection.find({"user_id": current_user["id"]}).sort(
+        "created_at", -1
+    )
+    docs = await cursor.to_list(length=50)
+    return [
+        {
+            "pdf_id": d["pdf_id"],
+            "filename": d["filename"],
+            "page_count": d["page_count"],
+            "chunk_count": d["chunk_count"],
+            "created_at": d["created_at"].isoformat(),
+        }
+        for d in docs
+    ]
+
+
+@router.post("/rag-qa")
+async def rag_qa(
+    req: RagQueryRequest,
+    current_user: dict = Depends(get_current_user),
+):
+    try:
+        result = await query_rag(
+            chunks_collection=chunks_collection,
+            user_id=current_user["id"],
+            question=req.question,
+            pdf_id=req.pdf_id,
+        )
+        return result
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"RAG query error: {str(e)}")
+
+
+@router.delete("/pdfs/{pdf_id}")
+async def delete_pdf(
+    pdf_id: str,
+    current_user: dict = Depends(get_current_user),
+):
+    deleted_meta = await pdfs_collection.delete_one(
+        {"pdf_id": pdf_id, "user_id": current_user["id"]}
+    )
+    if deleted_meta.deleted_count == 0:
+        raise HTTPException(status_code=404, detail="PDF not found")
+
+    await chunks_collection.delete_many(
+        {"pdf_id": pdf_id, "user_id": current_user["id"]}
+    )
+    return {"message": "PDF deleted", "pdf_id": pdf_id}

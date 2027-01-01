@@ -10,7 +10,8 @@ DB_NAME = os.getenv("DB_NAME", "nexaai")
 client = AsyncIOMotorClient(MONGODB_URL)
 db = client[DB_NAME]
 
-# Collections
 users_collection = db["users"]
 tasks_collection = db["tasks"]
 chats_collection = db["chats"]
+pdfs_collection = db["pdfs"]
+chunks_collection = db["pdf_chunks"]
