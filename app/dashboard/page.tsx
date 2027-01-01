@@ -6,6 +6,8 @@ import Navbar from "@/components/Navbar";
 import Footer from "@/components/Footer";
 import LiveMockInterview from "@/components/LiveMockInterview";
 import CommunicationCoach from "@/components/CommunicationCoach";
+import DsaAptitudePrep from "@/components/DsaAptitudePrep";
+import RoadmapProgress from "@/components/RoadmapProgress";
 import { apiFetch, clearToken, getToken } from "@/lib/api";
 
 interface Task {
@@ -80,7 +82,7 @@ export default function DashboardPage() {
 
   // CareerPilot AI state
   const [cpSubTab, setCpSubTab] = useState<
-    "ask" | "profile" | "resume" | "skillgap" | "interview" | "comm"
+    "ask" | "profile" | "resume" | "skillgap" | "interview" | "comm" | "prep" | "roadmap"
   >("ask");
   const [cpLoading, setCpLoading] = useState(false);
   const [cpAgentName, setCpAgentName] = useState("");
@@ -766,6 +768,8 @@ export default function DashboardPage() {
                 { id: "skillgap", label: "Skill Gap" },
                 { id: "interview", label: "Mock Interview" },
                 { id: "comm", label: "Daily Coach" },
+                { id: "prep", label: "DSA & Aptitude" },
+                { id: "roadmap", label: "Roadmap & Progress" },
               ].map((sub) => (
                 <button
                   key={sub.id}
@@ -998,6 +1002,10 @@ export default function DashboardPage() {
             {cpSubTab === "interview" && <LiveMockInterview />}
 
             {cpSubTab === "comm" && <CommunicationCoach />}
+
+            {cpSubTab === "prep" && <DsaAptitudePrep />}
+
+            {cpSubTab === "roadmap" && <RoadmapProgress />}
 
             {cpResult && (
               <div className="bg-slate-900/75 border border-cyan-500/30 rounded-2xl p-6 space-y-2 shadow-xl">

@@ -1,4 +1,5 @@
 import io
+import json
 import os
 import re
 from datetime import datetime, timezone
@@ -15,7 +16,9 @@ from auth import get_current_user
 from database import (
     career_profiles_collection,
     mock_interviews_collection,
+    prep_logs_collection,
     resume_reports_collection,
+    roadmaps_collection,
 )
 
 load_dotenv()
@@ -56,6 +59,18 @@ def run_agent(role_prompt: str, user_context: str) -> str:
             contents=full_prompt,
         )
         return clean_plain_text(response.text or "")
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Agent error: {str(e)}")
+
+
+def run_raw_json_agent(prompt: str) -> str:
+    client = get_gemini_client()
+    try:
+        response = client.models.generate_content(
+            model=MODEL_ID,
+            contents=prompt,
+        )
+        return (response.text or "").strip()
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Agent error: {str(e)}")
 
@@ -105,6 +120,31 @@ class CommCoachRequest(BaseModel):
     question: Optional[str] = None
     user_answer: Optional[str] = None
     action: str = "evaluate"  # "start" | "evaluate"
+
+
+class PrepQuestionRequest(BaseModel):
+    category: str  # "DSA" or "Aptitude"
+    topic: str
+    difficulty: str = "Medium"
+
+
+class PrepEvaluateRequest(BaseModel):
+    category: str
+    topic: str
+    question: str
+    user_answer: str
+
+
+class RoadmapGenerateRequest(BaseModel):
+    target_role: str
+    weeks: int = 8
+    hours_per_day: int = 2
+
+
+class MilestoneToggleRequest(BaseModel):
+    roadmap_id: str
+    week_index: int
+    completed: bool
 
 
 class SupervisorRequest(BaseModel):
@@ -408,6 +448,155 @@ async def communication_coach(
         f"Question asked: {req.question or 'Daily practice'}\nUser Answer: {req.user_answer}",
     )
     return {"agent": "Communication Coach", "mode": mode, "feedback": feedback}
+
+
+# Module 8: DSA & Aptitude Prep
+@router.post("/prep/generate")
+async def generate_prep_question(
+    req: PrepQuestionRequest, current_user: dict = Depends(get_current_user)
+):
+    question = run_agent(
+        f"You are an expert placement preparation coach for B.Tech students. "
+        f"Generate 1 fresh {req.difficulty} {req.category} practice question on the topic: {req.topic}. "
+        f"Show: Topic, Question, and Constraints or Hints.",
+        f"Category: {req.category}\nTopic: {req.topic}\nDifficulty: {req.difficulty}",
+    )
+    return {"agent": "DSA & Aptitude Coach", "question": question}
+
+
+@router.post("/prep/evaluate")
+async def evaluate_prep_answer(
+    req: PrepEvaluateRequest, current_user: dict = Depends(get_current_user)
+):
+    feedback = run_agent(
+        f"You are an expert {req.category} evaluator. Evaluate the student's answer and show:\n"
+        "1. Score out of 10.\n"
+        "2. Correctness (Correct, Partially Correct, or Incorrect).\n"
+        "3. Clear step-by-step explanation.\n"
+        "4. Time and Space Complexity (for DSA) or Shortcut Trick (for Aptitude).\n"
+        "5. Better or optimal approach.",
+        f"Topic: {req.topic}\nQuestion: {req.question}\nStudent Answer: {req.user_answer}",
+    )
+    await prep_logs_collection.insert_one(
+        {
+            "user_id": current_user["id"],
+            "category": req.category,
+            "topic": req.topic,
+            "question": req.question,
+            "user_answer": req.user_answer,
+            "feedback": feedback,
+            "created_at": datetime.now(timezone.utc),
+        }
+    )
+    return {"agent": "DSA & Aptitude Coach", "feedback": feedback}
+
+
+@router.get("/prep/stats")
+async def get_prep_stats(current_user: dict = Depends(get_current_user)):
+    uid = current_user["id"]
+    total = await prep_logs_collection.count_documents({"user_id": uid})
+    dsa_count = await prep_logs_collection.count_documents(
+        {"user_id": uid, "category": "DSA"}
+    )
+    apt_count = await prep_logs_collection.count_documents(
+        {"user_id": uid, "category": "Aptitude"}
+    )
+    resumes_count = await resume_reports_collection.count_documents({"user_id": uid})
+    return {
+        "total_practiced": total,
+        "dsa_solved": dsa_count,
+        "aptitude_solved": apt_count,
+        "resumes_saved": resumes_count,
+    }
+
+
+# Module 9: Progress Tracking & Learning Roadmap
+@router.post("/roadmap/generate")
+async def generate_roadmap(
+    req: RoadmapGenerateRequest, current_user: dict = Depends(get_current_user)
+):
+    uid = current_user["id"]
+    prompt = f"""
+Create a practical {req.weeks}-week placement learning roadmap for a B.Tech student targeting "{req.target_role}" studying {req.hours_per_day} hours per day.
+Return ONLY a valid JSON array with no markdown backticks and no extra commentary:
+[
+  {{
+    "week": 1,
+    "title": "Short Week Title",
+    "focus": "Main skills and topics to cover this week",
+    "tasks": ["Task 1", "Task 2", "Task 3"],
+    "completed": false
+  }}
+]
+"""
+    raw = run_raw_json_agent(prompt)
+    cleaned = re.sub(r"```json|```", "", raw).strip()
+    try:
+        milestones = json.loads(cleaned)
+        if not isinstance(milestones, list):
+            raise ValueError("Expected JSON list")
+    except Exception:
+        milestones = [
+            {
+                "week": i + 1,
+                "title": f"Week {i + 1}: Core {req.target_role} Prep",
+                "focus": f"Build fundamentals and practice key skills for {req.target_role}.",
+                "tasks": [
+                    "Study core concepts",
+                    "Practice 5 DSA/Aptitude questions",
+                    "Work on portfolio project",
+                ],
+                "completed": False,
+            }
+            for i in range(req.weeks)
+        ]
+
+    doc = {
+        "user_id": uid,
+        "target_role": req.target_role,
+        "weeks": req.weeks,
+        "hours_per_day": req.hours_per_day,
+        "milestones": milestones,
+        "created_at": datetime.now(timezone.utc),
+    }
+    res = await roadmaps_collection.insert_one(doc)
+    return {
+        "id": str(res.inserted_id),
+        "target_role": doc["target_role"],
+        "weeks": doc["weeks"],
+        "hours_per_day": doc["hours_per_day"],
+        "milestones": doc["milestones"],
+        "created_at": doc["created_at"].isoformat(),
+    }
+
+
+@router.get("/roadmap")
+async def get_latest_roadmap(current_user: dict = Depends(get_current_user)):
+    uid = current_user["id"]
+    doc = await roadmaps_collection.find_one(
+        {"user_id": uid},
+        sort=[("created_at", -1)],
+    )
+    if not doc:
+        return {"roadmap": None}
+    doc["id"] = str(doc.pop("_id"))
+    if "created_at" in doc and doc["created_at"]:
+        doc["created_at"] = doc["created_at"].isoformat()
+    return {"roadmap": doc}
+
+
+@router.patch("/roadmap/toggle")
+async def toggle_roadmap_milestone(
+    req: MilestoneToggleRequest, current_user: dict = Depends(get_current_user)
+):
+    if not ObjectId.is_valid(req.roadmap_id):
+        raise HTTPException(status_code=400, detail="Invalid roadmap ID")
+    field = f"milestones.{req.week_index}.completed"
+    await roadmaps_collection.update_one(
+        {"_id": ObjectId(req.roadmap_id), "user_id": current_user["id"]},
+        {"$set": {field: req.completed}},
+    )
+    return {"ok": True, "week_index": req.week_index, "completed": req.completed}
 
 
 # Supervisor Router: Automatically dispatches to the right specialist agent
