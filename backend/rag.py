@@ -1,6 +1,7 @@
 import io
 import math
 import os
+import re
 import uuid
 from datetime import datetime, timezone
 from typing import Any, Dict, List
@@ -18,6 +19,13 @@ GENERATION_MODEL = "gemini-3.5-flash-lite"
 
 def get_gemini_client() -> genai.Client:
     return genai.Client(api_key=GEMINI_API_KEY)
+
+
+def clean_plain_text(text: str) -> str:
+    text = text.replace("**", "")
+    text = re.sub(r"#{1,6}\s?", "", text)
+    text = re.sub(r"[`*_>]", "", text)
+    return text.strip()
 
 
 def extract_pages_from_pdf(file_bytes: bytes) -> List[Dict[str, Any]]:
@@ -149,7 +157,7 @@ async def query_rag(
     context_blocks = []
     sources = []
     for score, r in top_results:
-        context_blocks.append(f"[File: {r['filename']} | Page {r['page']}]\n{r['text']}")
+        context_blocks.append(f"File: {r['filename']} Page {r['page']}\n{r['text']}")
         sources.append(
             {
                 "filename": r["filename"],
@@ -159,11 +167,13 @@ async def query_rag(
             }
         )
 
-    context = "\n\n---\n\n".join(context_blocks)
+    context = "\n\n".join(context_blocks)
     prompt = f"""You are NexaAI, a helpful study and research assistant.
 Answer the user's question strictly using the provided document context.
-Cite the filename and page number (e.g., `[filename.pdf, p. 3]`) when relevant.
-If the answer isn't in the context, clearly say so.
+Respond strictly in plain text using only clean lines and simple numbered points (1., 2., 3.).
+Do not use any special formatting characters such as #, *, **, _, `, or >.
+Mention the filename and page number in plain text at the end of a point when relevant.
+If the answer is not in the context, clearly say so.
 
 Context:
 {context}
@@ -177,6 +187,6 @@ Question: {question}
     )
 
     return {
-        "answer": response.text or "",
+        "answer": clean_plain_text(response.text or ""),
         "sources": sources,
     }

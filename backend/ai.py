@@ -1,5 +1,6 @@
 import io
 import os
+import re
 from datetime import datetime, timezone
 from typing import Optional
 
@@ -18,6 +19,12 @@ load_dotenv()
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY")
 MODEL_ID = "gemini-3.5-flash-lite"
 
+FORMAT_INSTRUCTION = (
+    "Respond strictly in plain text using only clean lines and simple numbered points (1., 2., 3.). "
+    "Do not use any special formatting characters such as #, *, **, _, `, or >. "
+    "Keep sentences clear, concise, and well-spaced."
+)
+
 router = APIRouter(prefix="/ai", tags=["AI Assistant"])
 
 
@@ -27,6 +34,13 @@ def get_gemini_client() -> genai.Client:
             status_code=500, detail="GEMINI_API_KEY is not set in backend/.env"
         )
     return genai.Client(api_key=GEMINI_API_KEY)
+
+
+def clean_plain_text(text: str) -> str:
+    text = text.replace("**", "")
+    text = re.sub(r"#{1,6}\s?", "", text)
+    text = re.sub(r"[`*_>]", "", text)
+    return text.strip()
 
 
 class ChatRequest(BaseModel):
@@ -41,12 +55,13 @@ class RagQueryRequest(BaseModel):
 @router.post("/chat")
 async def ai_chat(req: ChatRequest, current_user: dict = Depends(get_current_user)):
     client = get_gemini_client()
+    prompt = f"{FORMAT_INSTRUCTION}\n\nUser question: {req.message}"
     try:
         response = client.models.generate_content(
             model=MODEL_ID,
-            contents=req.message,
+            contents=prompt,
         )
-        reply = response.text or ""
+        reply = clean_plain_text(response.text or "")
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"AI error: {str(e)}")
 
@@ -70,7 +85,7 @@ async def get_chat_history(current_user: dict = Depends(get_current_user)):
         {
             "id": str(c["_id"]),
             "message": c["message"],
-            "reply": c["reply"],
+            "reply": clean_plain_text(c["reply"]),
             "created_at": c["created_at"].isoformat(),
         }
         for c in chats
@@ -101,10 +116,11 @@ async def pdf_qa(
         )
 
     prompt = (
+        f"{FORMAT_INSTRUCTION}\n\n"
         "Answer the user's question based strictly on the following document text. "
         "If the answer is not in the document, say so clearly.\n\n"
-        f"--- DOCUMENT ---\n{extracted_text[:30000]}\n\n"
-        f"--- QUESTION ---\n{question}"
+        f"Document:\n{extracted_text[:30000]}\n\n"
+        f"Question:\n{question}"
     )
 
     client = get_gemini_client()
@@ -113,7 +129,7 @@ async def pdf_qa(
             model=MODEL_ID,
             contents=prompt,
         )
-        answer = response.text or ""
+        answer = clean_plain_text(response.text or "")
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"AI error: {str(e)}")
 
