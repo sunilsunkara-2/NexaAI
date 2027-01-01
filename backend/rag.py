@@ -126,10 +126,9 @@ async def query_rag(
     user_id: str,
     question: str,
     pdf_id: str | None = None,
-    top_k: int = 5,
+    top_k: int = 12,
 ) -> Dict[str, Any]:
     client = get_gemini_client()
-    query_vector = get_embedding(client, question)
 
     query_filter: Dict[str, Any] = {"user_id": user_id}
     if pdf_id:
@@ -144,36 +143,78 @@ async def query_rag(
             "sources": [],
         }
 
-    scored = []
-    for doc in docs:
-        embedding = doc.get("embedding")
-        if embedding:
-            score = cosine_similarity(query_vector, embedding)
-            scored.append((score, doc))
+    q_lower = question.lower()
+    full_doc_keywords = (
+        "how many",
+        "total",
+        "count",
+        "list all",
+        "all experiments",
+        "summary",
+        "summarize",
+        "overview",
+        "entire pdf",
+        "whole pdf",
+        "this pdf",
+        "table of contents",
+        "topics",
+    )
+    use_full_doc = pdf_id is not None and any(k in q_lower for k in full_doc_keywords)
 
-    scored.sort(key=lambda item: item[0], reverse=True)
-    top_results = scored[:top_k]
+    if use_full_doc:
+        # Sort every chunk in reading order so Gemini can see the entire document
+        docs.sort(key=lambda d: (d.get("page", 0), d.get("chunk_index", 0)))
+        context_blocks = [
+            f"File: {r['filename']} Page {r['page']}\n{r['text']}"
+            for r in docs
+        ]
+        seen_pages = set()
+        sources = []
+        for r in docs:
+            key = (r["pdf_id"], r["page"])
+            if key not in seen_pages:
+                seen_pages.add(key)
+                sources.append(
+                    {
+                        "filename": r["filename"],
+                        "page": r["page"],
+                        "pdf_id": r["pdf_id"],
+                        "score": 1.0,
+                    }
+                )
+    else:
+        query_vector = get_embedding(client, question)
+        scored = []
+        for doc in docs:
+            embedding = doc.get("embedding")
+            if embedding:
+                score = cosine_similarity(query_vector, embedding)
+                scored.append((score, doc))
 
-    context_blocks = []
-    sources = []
-    for score, r in top_results:
-        context_blocks.append(f"File: {r['filename']} Page {r['page']}\n{r['text']}")
-        sources.append(
-            {
-                "filename": r["filename"],
-                "page": r["page"],
-                "pdf_id": r["pdf_id"],
-                "score": round(score, 3),
-            }
-        )
+        scored.sort(key=lambda item: item[0], reverse=True)
+        top_results = scored[:top_k]
+
+        context_blocks = []
+        sources = []
+        for score, r in top_results:
+            context_blocks.append(f"File: {r['filename']} Page {r['page']}\n{r['text']}")
+            sources.append(
+                {
+                    "filename": r["filename"],
+                    "page": r["page"],
+                    "pdf_id": r["pdf_id"],
+                    "score": round(score, 3),
+                }
+            )
 
     context = "\n\n".join(context_blocks)
     prompt = f"""You are NexaAI, a helpful study and research assistant.
-Answer the user's question strictly using the provided document context.
+Carefully analyze all of the provided document context to answer the user's question thoroughly.
+If the user asks how many items or experiments exist, scan the entire context, list each one you find with its page number, and state the total count clearly.
 Respond strictly in plain text using only clean lines and simple numbered points (1., 2., 3.).
 Do not use any special formatting characters such as #, *, **, _, `, or >.
 Mention the filename and page number in plain text at the end of a point when relevant.
-If the answer is not in the context, clearly say so.
+If the answer truly is not in the context, clearly say so.
 
 Context:
 {context}
